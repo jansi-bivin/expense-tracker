@@ -3,16 +3,18 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Category, Transaction } from "@/lib/supabase";
 import { categoryNeedsNote } from "@/lib/dues";
+import { ReadItem } from "@/lib/billItems";
 
 /** `personal`: her own expense, kept out of the budget and with no due. */
-export interface SplitPart { category: string; amount: number; note: string; personal?: boolean }
-type Draft = { category: string; amount: string; note: string; personal?: boolean };
+export interface SplitPart { category: string; amount: number; note: string; personal?: boolean; items?: ReadItem[] }
+type Draft = { category: string; amount: string; note: string; personal?: boolean; items?: ReadItem[] };
 
 interface Props {
   txn: Transaction;
   /** Categories this person can file into. */
   categories: Category[];
-  onSave: (parts: SplitPart[]) => Promise<string | null>;
+  /** `bill`: set when the parts came from a bill photo (its items ride on the parts). */
+  onSave: (parts: SplitPart[], bill?: { store: string | null }) => Promise<string | null>;
   onClose: () => void;
   /** This person's phone (lets the bill reader know who's asking). */
   phone?: string | null;
@@ -24,8 +26,7 @@ interface Props {
   canPersonal?: boolean;
 }
 
-interface BillItem { name: string; amount: number; category: string }
-interface BillReading { store: string | null; total: number | null; items: BillItem[] }
+interface BillReading { store: string | null; total: number | null; items: ReadItem[] }
 
 /** Shrinks a photo to at most 1600px on the long side, as a JPEG data URL. */
 async function photoToDataUrl(file: File): Promise<string> {
@@ -79,15 +80,16 @@ export default function SplitSheet({ txn, categories, onSave, onClose, phone, in
       const data = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(data.error || "Couldn't read the bill");
       const reading = data as BillReading;
-      const groups = new Map<string, { amount: number; names: string[] }>();
+      const groups = new Map<string, { amount: number; names: string[]; items: ReadItem[] }>();
       for (const it of reading.items) {
-        const g = groups.get(it.category) ?? { amount: 0, names: [] };
+        const g = groups.get(it.category) ?? { amount: 0, names: [], items: [] };
         g.amount += it.amount;
         g.names.push(it.name);
+        g.items.push(it);
         groups.set(it.category, g);
       }
       const sorted = [...groups.entries()].sort((a, b) => b[1].amount - a[1].amount);
-      const next = sorted.map(([category, g]) => ({ category, amount: String(round2(g.amount)), note: g.names.join(", ").slice(0, 200) }));
+      const next: Draft[] = sorted.map(([category, g]) => ({ category, amount: String(round2(g.amount)), note: g.names.join(", ").slice(0, 200), items: g.items }));
       if (next.length === 1 && !filing) next.push({ category: "", amount: "", note: "" });
       setParts(next);
       setBill(reading);
@@ -127,8 +129,8 @@ export default function SplitSheet({ txn, categories, onSave, onClose, phone, in
     setSaving(true);
     setError(null);
     const err = await onSave(parts.map((p, i) => ({
-      category: p.category || "Personal", amount: amounts[i], note: p.note.trim(), personal: i > 0 && !!p.personal,
-    })));
+      category: p.category || "Personal", amount: amounts[i], note: p.note.trim(), personal: i > 0 && !!p.personal, items: p.items,
+    })), bill ? { store: bill.store } : undefined);
     setSaving(false);
     if (err) setError(err); else onClose();
   }
@@ -196,7 +198,7 @@ export default function SplitSheet({ txn, categories, onSave, onClose, phone, in
                 )}
                 {i > 0 && (
                   <button type="button" className="px-1 text-xs bg-transparent border-0 cursor-pointer" style={{ color: "var(--text-tertiary)" }}
-                    onClick={() => setParts((prev) => prev.filter((_, j) => j !== i))} aria-label={`Remove part ${i + 1}`}
+                    onClick={() => setParts((prev) => prev.filter((_, j) => j !== i).map((q, j) => (j === 0 && prev[i].items ? { ...q, items: [...(q.items ?? []), ...prev[i].items!] } : q)))} aria-label={`Remove part ${i + 1}`}
                     disabled={parts.length <= (filing ? 1 : 2)}>✕</button>
                 )}
               </div>

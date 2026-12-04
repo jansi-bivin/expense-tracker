@@ -60,6 +60,7 @@ import FeatureIdeas from "@/components/FeatureIdeas";
 import BudgetGrid from "@/components/BudgetGrid";
 import VendorRules from "@/components/VendorRules";
 import SplitSheet, { SplitPart } from "@/components/SplitSheet";
+import { BillItemRow, fetchBillItems, saveBillItems } from "@/lib/billItems";
 import { SoftLocks, fetchSoftLocks, saveSoftLocks, softCap, softKey, softLockable, fetchOneTimeCategories, saveOneTimeCategories } from "@/lib/softLock";
 import { logDues, setDuesActor, flushDuesLog } from "@/lib/duesLog";
 
@@ -738,9 +739,12 @@ function HomeInner() {
    * Returns an error to show, or null.
    */
   const [splitTxnId, setSplitTxnId] = useState<number | null>(null);
+  /** Items read from uploaded bills (for the Items list in each category). */
+  const [billItems, setBillItems] = useState<BillItemRow[]>([]);
+  useEffect(() => { fetchBillItems().then(setBillItems); }, []);
   /** A new payment being filed from its bill photo (review card → 📷 Bill). */
   const [billFiling, setBillFiling] = useState<{ txn: Transaction; photo: File } | null>(null);
-  async function handleSplit(txnId: number, parts: SplitPart[], txnHint?: Transaction): Promise<string | null> {
+  async function handleSplit(txnId: number, parts: SplitPart[], txnHint?: Transaction, bill?: { store: string | null }): Promise<string | null> {
     const txn = categorizedTxns.find((t) => t.id === txnId) ?? txnHint;
     if (!txn || txn.amount == null || parts.length < 2) return "This payment can't be split";
     const total = Number(txn.amount);
@@ -790,6 +794,14 @@ function HomeInner() {
     }
 
     // Personal parts stay out of the budget lists
+    // Items from the bill, each pointing at the row its money sits in (personal parts: not kept)
+    if (bill && parts.some((p) => p.items?.length)) {
+      await saveBillItems(txn, bill.store, [
+        { partTxnId: txnId, category: first.category, items: first.items ?? [] },
+        ...rest.map((p, i) => ({ partTxnId: (inserted as RawSms[])[i].id, category: p.category, items: p.personal ? [] : p.items ?? [] })),
+      ]);
+      fetchBillItems().then(setBillItems);
+    }
     const added = (inserted as RawSms[]).filter((_, i) => !rest[i].personal).map(enrichSms);
     setCategorizedTxns((prev) => [
       ...added.filter((a) => !prev.some((t) => t.id === a.id)),
@@ -799,7 +811,7 @@ function HomeInner() {
   }
 
   /** Files a new payment from its review card into the bill's parts (one part: simply filed). */
-  async function handleFileByBill(txn: Transaction, parts: SplitPart[]): Promise<string | null> {
+  async function handleFileByBill(txn: Transaction, parts: SplitPart[], bill?: { store: string | null }): Promise<string | null> {
     const first = parts[0];
     if (!first?.category) return "Pick a category";
     const { error } = await supabase.from("transactions")
@@ -807,9 +819,15 @@ function HomeInner() {
     if (error) return "Couldn't save, try again";
     // Off the review list, into the lists, and a due for the secondary (as Save does)
     await handleReviewDone(txn.id, first.category, parts.length === 1 ? first.note || undefined : undefined);
-    if (parts.length === 1) return null;
+    if (parts.length === 1) {
+      if (bill && first.items?.length) {
+        await saveBillItems(txn, bill.store, [{ partTxnId: txn.id, category: first.category, items: first.items }]);
+        fetchBillItems().then(setBillItems);
+      }
+      return null;
+    }
     const filed = { ...txn, category: first.category, status: "categorized" as const };
-    const err = await handleSplit(txn.id, parts, filed);
+    const err = await handleSplit(txn.id, parts, filed, bill);
     // Already filed: close rather than let a retry file it twice
     if (err) alert(`Filed as ${first.category}, but the split failed (${err}). Split it from the category list.`);
     return null;
@@ -1754,6 +1772,7 @@ function HomeInner() {
               onReclassify={handleReclassify}
               onDeleteTxn={handleDeleteTxn}
               onMakePersonal={handleMakePersonal}
+              billItems={billItems}
               onSplit={setSplitTxnId}
               myPhone={currentUser?.phone_number ?? null}
               viewMonth={viewMonth}
@@ -1790,7 +1809,7 @@ function HomeInner() {
         return t ? (
           <SplitSheet txn={t}
             categories={entryCategories.filter((c) => isPrimary || (c.visible_to !== "primary" && (!lockedCatNames.has(c.name) || c.name === t.category)))}
-            onSave={(parts) => handleSplit(t.id, parts)} onClose={() => setSplitTxnId(null)}
+            onSave={(parts, bill) => handleSplit(t.id, parts, undefined, bill)} onClose={() => setSplitTxnId(null)}
             canPersonal={dues.some((d) => d.transaction_id === t.id && !d.cleared)}
             phone={currentUser?.phone_number ?? null} />
         ) : null;
@@ -1801,7 +1820,7 @@ function HomeInner() {
         <SplitSheet txn={billFiling.txn} initialBill={billFiling.photo} filing canPersonal={!isPrimary}
           categories={entryCategories.filter((c) => isPrimary || (c.visible_to !== "primary" && !lockedCatNames.has(c.name)))}
           phone={currentUser?.phone_number ?? null}
-          onSave={(parts) => handleFileByBill(billFiling.txn, parts)} onClose={() => setBillFiling(null)} />
+          onSave={(parts, bill) => handleFileByBill(billFiling.txn, parts, bill)} onClose={() => setBillFiling(null)} />
       )}
 
       {/* ═══ New updates panel (above the review overlay) ═══ */}

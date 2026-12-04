@@ -11,7 +11,12 @@ export const maxDuration = 60;
 const DEFAULT_MODEL = "anthropic/claude-sonnet-5.5";
 const MAX_IMAGE_CHARS = 4_000_000; // data URL, ~3 MB image
 
-export interface BillItem { name: string; amount: number; category: string }
+export interface BillItem {
+  name: string; amount: number; category: string;
+  /** Cleaned-up name shared across bills (e.g. "Carrot", "Atta"). */
+  item: string;
+  qty: number | null; unit: string | null; rate: number | null;
+}
 export interface BillReading { store: string | null; total: number | null; items: BillItem[] }
 
 export async function POST(req: Request) {
@@ -41,11 +46,13 @@ Rules:
 - "amount" is the final amount charged for that line (after any discount), as printed in the Amt column. Not the rate or MRP.
 - "category" must be copied exactly from the list above. Prefixes like "SD :" and "FC :" mean different households: ${hint ? `this payment was filed under "${hint}", so prefer categories with the same prefix.` : "keep all items in one household's categories unless the bill clearly says otherwise."}
 - Pick the most specific fitting category (fruits, vegetables, curd/milk, groceries for staples, spices, cleaning items…). Use "" if nothing fits.
-- "name" is a short readable item name (e.g. "Carrot", "Aashirvaad atta 1kg").
+- "name" is a short readable item name as on the bill (e.g. "Carrot (Ooty)", "Aashirvaad atta 1kg").
+- "item" is the plain, generic name of what it is, the same on every bill and shop: no brand, size, variety or place (e.g. "Carrot", "Atta", "Curd", "Banana", "Scrub pad", "Yogurt"). Title case, singular.
+- "qty" is the quantity bought as printed (e.g. 0.66, 1, 2), "unit" is "kg", "g", "l", "ml" or "pc" (pc for counted items and packs), and "rate" is the price per unit as printed in the Rate column. Use null when not printed.
 - "total" is the final bill total that was paid (after rounding). "store" is the shop name if printed, else null.
 - Skip tax summary rows, savings, points and totals — only purchased items.
 
-Reply with JSON only: {"store": string|null, "total": number|null, "items": [{"name": string, "amount": number, "category": string}]}`;
+Reply with JSON only: {"store": string|null, "total": number|null, "items": [{"name": string, "item": string, "qty": number|null, "unit": string|null, "rate": number|null, "amount": number, "category": string}]}`;
 
   let res: Response;
   try {
@@ -81,11 +88,18 @@ Reply with JSON only: {"store": string|null, "total": number|null, "items": [{"n
 
   const valid = new Set(names);
   const items: BillItem[] = (Array.isArray(parsed.items) ? parsed.items : [])
-    .map((it: { name?: unknown; amount?: unknown; category?: unknown }) => ({
-      name: String(it?.name ?? "").trim().slice(0, 60),
-      amount: Math.round(Number(it?.amount) * 100) / 100,
-      category: valid.has(String(it?.category)) ? String(it?.category) : "",
-    }))
+    .map((it: { name?: unknown; item?: unknown; qty?: unknown; unit?: unknown; rate?: unknown; amount?: unknown; category?: unknown }) => {
+      const name = String(it?.name ?? "").trim().slice(0, 60);
+      const num = (v: unknown) => (v == null || v === "" || !Number.isFinite(Number(v)) ? null : Number(v));
+      const unit = typeof it?.unit === "string" && /^(kg|g|l|ml|pc)$/i.test(it.unit.trim()) ? it.unit.trim().toLowerCase() : null;
+      return {
+        name,
+        item: String(it?.item ?? "").trim().slice(0, 40) || name,
+        qty: num(it?.qty), unit, rate: num(it?.rate),
+        amount: Math.round(Number(it?.amount) * 100) / 100,
+        category: valid.has(String(it?.category)) ? String(it?.category) : "",
+      };
+    })
     .filter((it) => it.name && Number.isFinite(it.amount) && it.amount > 0);
   if (items.length === 0) return NextResponse.json({ error: "No items found on that bill. Try a clearer photo." }, { status: 422 });
 

@@ -6,6 +6,7 @@ import { categoryNeedsNote } from "@/lib/dues";
 import { ExpectedDebit } from "@/lib/expectedDebits";
 import { SoftLock, softCap, softLockable } from "@/lib/softLock";
 import BubbleBasket from "./BubbleBasket";
+import { BillItemRow, fmtQty } from "@/lib/billItems";
 interface Props {
   transactions: Transaction[];
   categories: Category[];
@@ -23,6 +24,8 @@ interface Props {
   onDeleteTxn?: (txnId: number) => void;
   /** Open the split window for a payment (parts in different categories). */
   onSplit?: (txnId: number) => void;
+  /** Items read from uploaded bills: the Items list in a category. */
+  billItems?: BillItemRow[];
   /** A split part was her own expense: remove it from the budget and drop its due. */
   onMakePersonal?: (txnId: number) => void;
   /** This person's phone: they can split their own payments (the primary can split any). */
@@ -48,7 +51,7 @@ interface Props {
   onToggleOneTime?: (catId: number) => void;
 }
 
-function CategoryBudget({ transactions, categories, isPrimary, scaleFactor, monthlyOverrides, excludedCategoryIds, onCategoriesChange, onShowAddCategory, onMonthlyOverride, activeDays, daysInMonth, onActiveDaysUpdate, onReclassify, onDeleteTxn, onSplit, onMakePersonal, myPhone, dues, viewMonth, viewYear, lockedNames, onToggleLock, expectedDebits, onSaveExpectedDebit, softLock, onSoftLockToggle, onSoftLockCat, oneTimeIds, onToggleOneTime }: Props) {
+function CategoryBudget({ transactions, categories, isPrimary, scaleFactor, monthlyOverrides, excludedCategoryIds, onCategoriesChange, onShowAddCategory, onMonthlyOverride, activeDays, daysInMonth, onActiveDaysUpdate, onReclassify, onDeleteTxn, onSplit, onMakePersonal, billItems, myPhone, dues, viewMonth, viewYear, lockedNames, onToggleLock, expectedDebits, onSaveExpectedDebit, softLock, onSoftLockToggle, onSoftLockCat, oneTimeIds, onToggleOneTime }: Props) {
   const currentMonth = viewMonth;
   const currentYear = viewYear;
   const [editingId, setEditingId] = useState<number | null>(null);
@@ -133,6 +136,9 @@ function CategoryBudget({ transactions, categories, isPrimary, scaleFactor, mont
   const [softOffArmed, setSoftOffArmed] = useState(false);
   // Planned vs Spent: show the paid once-a-month categories (tucked away by default)
   const [showPaidOnce, setShowPaidOnce] = useState(false);
+  // Category details: Payments or Items (from bills), and the item opened
+  const [drillTab, setDrillTab] = useState<"payments" | "items">("payments");
+  const [openItem, setOpenItem] = useState<string | null>(null);
   // Planned vs Spent (month): Monthly / Yearly tab
   const [listTab, setListTab] = useState<"monthly" | "yearly">("monthly");
   // Category details opened from Planned vs Spent: Back returns to that list
@@ -481,8 +487,20 @@ function CategoryBudget({ transactions, categories, isPrimary, scaleFactor, mont
       })
       .sort((a, b) => b.sms_date - a.sms_date);
     const monthSpent = txnsForCat.reduce((s, t) => s + Number(t.amount), 0);
+    // Bill items whose money sits in this list's payments, grouped by item
+    const shownIds = new Set(txnsForCat.map((t) => t.id));
+    const catItems = (billItems ?? []).filter((it) => it.part_transaction_id != null && shownIds.has(it.part_transaction_id));
+    const itemGroups = [...catItems.reduce((m, it) => {
+      const key = it.item.trim().toLowerCase();
+      const g = m.get(key) ?? { item: it.item, amount: 0, rows: [] as BillItemRow[] };
+      g.amount += it.amount; g.rows.push(it);
+      return m.set(key, g);
+    }, new Map<string, { item: string; amount: number; rows: BillItemRow[] }>()).values()].sort((a, b) => b.amount - a.amount);
+    const itemsTotal = catItems.reduce((s, it) => s + it.amount, 0);
+    const listTotal = txnsForCat.reduce((s, t) => s + Number(t.amount), 0);
+    const showItems = drillTab === "items" && itemGroups.length > 0;
     const closeDrill = () => {
-      setDrillDownId(null); setYearlyListMonthOnly(false);
+      setDrillDownId(null); setYearlyListMonthOnly(false); setDrillTab("payments"); setOpenItem(null);
       // Opened from Planned vs Spent: go back to that list
       if (drillFromList) { setShowComparison(drillFromList); setDrillFromList(false); }
     };
@@ -556,15 +574,72 @@ function CategoryBudget({ transactions, categories, isPrimary, scaleFactor, mont
             </>
           )}
 
-          <div className="text-xs mt-3 font-medium" style={{ color: "var(--text-tertiary)" }}>
-            {txnsForCat.length} transaction{txnsForCat.length !== 1 ? "s" : ""}
-          </div>
+          {itemGroups.length > 0 ? (
+            <div className="flex gap-1.5 mt-3">
+              {(["payments", "items"] as const).map((tab) => (
+                <button key={tab} className="text-xs font-semibold px-3 py-1.5 rounded-lg border-0 cursor-pointer"
+                  style={(tab === "items") === showItems
+                    ? { background: "rgba(123,108,246,0.18)", color: "var(--accent)" }
+                    : { background: "rgba(255,255,255,0.05)", color: "var(--text-tertiary)" }}
+                  onClick={() => { setDrillTab(tab); setOpenItem(null); }}>
+                  {tab === "payments"
+                    ? `Payments · ${txnsForCat.length}`
+                    : `Items · ${itemGroups.length}`}
+                </button>
+              ))}
+            </div>
+          ) : (
+            <div className="text-xs mt-3 font-medium" style={{ color: "var(--text-tertiary)" }}>
+              {txnsForCat.length} transaction{txnsForCat.length !== 1 ? "s" : ""}
+            </div>
+          )}
           {isYearlyCat && <PeriodChips on={yearlyListMonthOnly} onChange={setYearlyListMonthOnly} />}
         </div>
 
         {/* ── Scrollable expense list ── */}
         <div className="flex-1 overflow-y-auto">
-          {txnsForCat.length === 0 ? (
+          {showItems ? (
+            <>
+              <div className="px-5 pt-3 pb-2 text-[11px]" style={{ color: "var(--text-tertiary)" }}>
+                {fmt(itemsTotal)} of {fmt(listTotal)} came with a bill
+                {listTotal - itemsTotal >= 1 && " · the rest has no item details"}
+              </div>
+              {itemGroups.map((g) => {
+                const open = openItem === g.item;
+                const units = new Set(g.rows.map((r) => r.unit));
+                const qty = units.size === 1 && g.rows.every((r) => r.qty != null) ? g.rows.reduce((s, r) => s + (r.qty ?? 0), 0) : null;
+                return (
+                  <div key={g.item} style={{ borderBottom: "1px solid var(--border)" }}>
+                    <button className="w-full flex items-center gap-3 px-5 py-3 bg-transparent border-0 cursor-pointer text-left"
+                      onClick={() => setOpenItem(open ? null : g.item)}>
+                      <span className="flex-1 min-w-0 text-sm truncate" style={{ color: "var(--text-primary)" }}>{g.item}</span>
+                      <span className="text-[11px] shrink-0" style={{ color: "var(--text-tertiary)" }}>
+                        {qty != null ? fmtQty(qty, g.rows[0].unit) + " · " : ""}{g.rows.length}×
+                      </span>
+                      <span className="text-sm font-semibold shrink-0 min-w-[70px] text-right" style={{ color: "var(--text-primary)" }}>{fmtDec(g.amount)}</span>
+                      <span className="text-[10px] shrink-0" style={{ color: "var(--text-tertiary)" }}>{open ? "▾" : "▸"}</span>
+                    </button>
+                    {open && (
+                      <div className="px-5 pb-3 space-y-1.5">
+                        {g.rows.map((r) => (
+                          <div key={r.id} className="flex items-center gap-2 text-[11px]" style={{ color: "var(--text-secondary)" }}>
+                            <span className="shrink-0 w-12" style={{ color: "var(--text-tertiary)" }}>{fmtDate(r.bought_at)}</span>
+                            <span className="flex-1 min-w-0 truncate">
+                              {r.name}{r.store ? ` · ${r.store}` : ""}
+                            </span>
+                            <span className="shrink-0" style={{ color: "var(--text-tertiary)" }}>
+                              {fmtQty(r.qty, r.unit)}{r.rate != null ? ` @ ₹${r.rate}` : ""}
+                            </span>
+                            <span className="shrink-0 w-16 text-right font-semibold" style={{ color: "var(--text-primary)" }}>{fmtDec(r.amount)}</span>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </>
+          ) : txnsForCat.length === 0 ? (
             <div className="p-8 text-center text-sm" style={{ color: "var(--text-tertiary)" }}>
               {monthOnly ? "Nothing in this category this month" : "No expenses yet"}
             </div>
