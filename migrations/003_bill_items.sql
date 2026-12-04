@@ -34,3 +34,6 @@ CREATE POLICY "Allow all operations on bill_items" ON bill_items
   FOR ALL
   USING (true)
   WITH CHECK (true);
+
+-- Live updates for the Items view
+ALTER PUBLICATION supabase_realtime ADD TABLE bill_items;

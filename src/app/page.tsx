@@ -741,7 +741,18 @@ function HomeInner() {
   const [splitTxnId, setSplitTxnId] = useState<number | null>(null);
   /** Items read from uploaded bills (for the Items list in each category). */
   const [billItems, setBillItems] = useState<BillItemRow[]>([]);
-  useEffect(() => { fetchBillItems().then(setBillItems); }, []);
+  // Bill items: load now, again when the app comes back on screen, and live as bills are saved (on either phone)
+  useEffect(() => {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const reload = () => { clearTimeout(timer); timer = setTimeout(() => fetchBillItems().then(setBillItems), 800); };
+    fetchBillItems().then(setBillItems);
+    const onVisible = () => { if (document.visibilityState === "visible") reload(); };
+    document.addEventListener("visibilitychange", onVisible);
+    const channel = supabase.channel("bill-items-live")
+      .on("postgres_changes", { event: "*", schema: "public", table: "bill_items" }, reload)
+      .subscribe();
+    return () => { clearTimeout(timer); document.removeEventListener("visibilitychange", onVisible); supabase.removeChannel(channel); };
+  }, []);
   /** A new payment being filed from its bill photo (review card → 📷 Bill). */
   const [billFiling, setBillFiling] = useState<{ txn: Transaction; photo: File } | null>(null);
   async function handleSplit(txnId: number, parts: SplitPart[], txnHint?: Transaction, bill?: { store: string | null }): Promise<string | null> {
