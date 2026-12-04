@@ -24,6 +24,8 @@ interface Props {
   filing?: boolean;
   /** Parts can be marked personal (no due): for the secondary person, whose expenses become dues. */
   canPersonal?: boolean;
+  /** A manual entry from a bill: no payment amount yet, so the bill's total is the amount. */
+  amountFromBill?: boolean;
 }
 
 interface BillReading { store: string | null; total: number | null; items: ReadItem[] }
@@ -62,8 +64,7 @@ const fmt = (n: number) => "₹" + n.toLocaleString("en-IN", { maximumFractionDi
 const round2 = (n: number) => Math.round(n * 100) / 100;
 
 /** Split one payment into parts, each filed into its own category. */
-export default function SplitSheet({ txn, categories, onSave, onClose, phone, initialBill, filing, canPersonal }: Props) {
-  const total = Number(txn.amount) || 0;
+export default function SplitSheet({ txn, categories, onSave, onClose, phone, initialBill, filing, canPersonal, amountFromBill }: Props) {
   const [parts, setParts] = useState<Draft[]>([
     { category: txn.category ?? "", amount: "", note: txn.notes ?? "" },
     ...(filing ? [] : [{ category: "", amount: "", note: "" }]),
@@ -73,6 +74,9 @@ export default function SplitSheet({ txn, categories, onSave, onClose, phone, in
 
   const [reading, setReading] = useState(false);
   const [bill, setBill] = useState<BillReading | null>(null);
+  const total = amountFromBill
+    ? (bill ? bill.total ?? round2(bill.items.reduce((s, it) => s + it.amount, 0)) : 0)
+    : Number(txn.amount) || 0;
   const fileRef = useRef<HTMLInputElement>(null);
 
   /** Reads a bill photo and turns its items into parts, one per category (largest first). */
@@ -160,7 +164,7 @@ export default function SplitSheet({ txn, categories, onSave, onClose, phone, in
         onClick={(e) => e.stopPropagation()} role="dialog" aria-label="Split payment">
         <div className="flex items-start justify-between px-4 pt-4 pb-2">
           <div className="min-w-0">
-            <div className="text-sm font-bold" style={{ color: "var(--text-primary)" }}>{filing ? "📷 File by bill" : "✂ Split"} {fmt(total)}</div>
+            <div className="text-sm font-bold" style={{ color: "var(--text-primary)" }}>{filing ? "📷 File by bill" : "✂ Split"} {amountFromBill && !bill ? "" : fmt(total)}</div>
             <div className="text-[11px] truncate" style={{ color: "var(--text-tertiary)" }}>
               {txn.merchant || "Payment"} · {new Date(txn.sms_date).toLocaleDateString("en-IN", { day: "numeric", month: "short" })}
             </div>

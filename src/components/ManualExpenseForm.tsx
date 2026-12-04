@@ -16,6 +16,8 @@ interface Props {
   transactions: Transaction[];
   onSave: (expense: ManualExpense) => void;
   onClose: () => void;
+  /** Add from a bill photo instead: the bill gives the amount and the categories. `date`: epoch ms. */
+  onBill?: (photo: File, date: number) => void;
 }
 
 const CATEGORY_GROUPS = [
@@ -23,7 +25,7 @@ const CATEGORY_GROUPS = [
   { label: "Yearly", filter: (c: Category) => c.recurrence === "Yearly" },
 ];
 
-export default function ManualExpenseForm({ categories, isPrimary, transactions, onSave, onClose }: Props) {
+export default function ManualExpenseForm({ categories, isPrimary, transactions, onSave, onClose, onBill }: Props) {
   const [amount, setAmount] = useState("");
   const [category, setCategory] = useState("");
   const [note, setNote] = useState("");
@@ -93,6 +95,24 @@ export default function ManualExpenseForm({ categories, isPrimary, transactions,
           <span className="text-base">✏️</span>
           <span className="text-base font-bold" style={{ color: "var(--text-primary)" }}>Add Expense</span>
         </div>
+
+        {onBill && (
+          <label className="flex items-center justify-center gap-2 w-full py-2.5 mb-1 rounded-xl text-sm font-semibold btn-ghost cursor-pointer">
+            📷 Add from a bill photo
+            <input type="file" accept="image/*" className="hidden"
+              onChange={(e) => {
+                const f = e.target.files?.[0];
+                if (!f) return;
+                const d = new Date(dateStr); d.setHours(12, 0, 0, 0);
+                onBill(f, d.getTime());
+              }} />
+          </label>
+        )}
+        {onBill && (
+          <div className="text-[11px] text-center mb-4" style={{ color: "var(--text-tertiary)" }}>
+            Reads the amount and items from the bill (date below) · or fill in by hand:
+          </div>
+        )}
 
         {/* Amount */}
         <div className="relative mb-3">

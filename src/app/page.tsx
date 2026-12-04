@@ -624,7 +624,7 @@ function HomeInner() {
   }
 
   // Feature 4: Save manual expense
-  async function handleManualExpense(expense: { amount: number; category: string; note: string; date: number }) {
+  async function handleManualExpense(expense: { amount: number; category: string; note: string; date: number }): Promise<Transaction | null> {
     const phone = currentUser?.phone_number ?? null;
     // Format body so detectFields can parse amount: "Rs.500.00 debited. Manual: note"
     const amtStr = expense.amount.toFixed(2);
@@ -650,9 +650,36 @@ function HomeInner() {
       if (currentUser && !currentUser.is_primary) {
         setDuesAdvance(await createDue(inserted.id, expense.category, expense.amount));
       }
+      setShowManualExpense(false);
+      return enriched;
     }
 
     setShowManualExpense(false);
+    return null;
+  }
+
+  /** A manual expense from a bill photo: the bill gives the amount; its parts are filed (and split) as read. */
+  const [billManual, setBillManual] = useState<{ photo: File; date: number } | null>(null);
+  async function handleManualByBill(date: number, parts: SplitPart[], bill?: { store: string | null }): Promise<string | null> {
+    const first = parts[0];
+    if (!first?.category) return "Pick a category";
+    const total = round2(parts.reduce((s, p) => s + p.amount, 0));
+    const txn = await handleManualExpense({
+      amount: total, category: first.category, date,
+      note: parts.length === 1 ? first.note || bill?.store || "Bill" : bill?.store || "Bill",
+    });
+    if (!txn) return "Couldn't save, try again";
+    if (parts.length === 1) {
+      if (bill && first.items?.length) {
+        await saveBillItems(txn, bill.store, [{ partTxnId: txn.id, category: first.category, items: first.items }]);
+        fetchBillItems().then(setBillItems);
+      }
+      return null;
+    }
+    const err = await handleSplit(txn.id, parts, txn, bill);
+    // Already added: close rather than let a retry add it twice
+    if (err) alert(`Added as ${first.category}, but the split failed (${err}). Split it from the category list.`);
+    return null;
   }
 
   // Feature 5: Add new category
@@ -1833,6 +1860,14 @@ function HomeInner() {
           phone={currentUser?.phone_number ?? null}
           onSave={(parts, bill) => handleFileByBill(billFiling.txn, parts, bill)} onClose={() => setBillFiling(null)} />
       )}
+      {/* ═══ Manual expense from a bill photo (Add → 📷) ═══ */}
+      {billManual && (
+        <SplitSheet initialBill={billManual.photo} filing amountFromBill canPersonal={!isPrimary}
+          txn={{ id: 0, amount: 0, sms_date: billManual.date, merchant: "Manual entry", phone_number: currentUser?.phone_number ?? null } as unknown as Transaction}
+          categories={entryCategories.filter((c) => isPrimary || (c.visible_to !== "primary" && !lockedCatNames.has(c.name)))}
+          phone={currentUser?.phone_number ?? null}
+          onSave={(parts, bill) => handleManualByBill(billManual.date, parts, bill)} onClose={() => setBillManual(null)} />
+      )}
 
       {/* ═══ New updates panel (above the review overlay) ═══ */}
       {activityOpen && (
@@ -1976,6 +2011,7 @@ function HomeInner() {
           transactions={categorizedTxns}
           onSave={handleManualExpense}
           onClose={() => setShowManualExpense(false)}
+          onBill={(photo, date) => { setShowManualExpense(false); setBillManual({ photo, date }); }}
         />
       )}
 
