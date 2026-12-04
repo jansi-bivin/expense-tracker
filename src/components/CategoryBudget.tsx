@@ -312,6 +312,9 @@ function CategoryBudget({ transactions, categories, isPrimary, scaleFactor, mont
     const merchant = txn.merchant || (isManual ? "Manual Entry" : isSplitPart ? "Split part" : "Unknown");
     const hasNotes = txn.notes && txn.notes.trim().length > 0;
     const hasRawSms = !isManual && !isSplitPart && txn.body && txn.body.length > 0;
+    // Items from an uploaded bill whose money sits in this row
+    const rowItems = (billItems ?? []).filter((it) => it.part_transaction_id === txn.id).sort((a, b) => b.amount - a.amount);
+    const canExpand = !!hasRawSms || rowItems.length > 0;
 
     // F2: Check if this txn has an associated due and its settlement status
     const associatedDue = dues?.find((d) => d.transaction_id === txn.id);
@@ -325,7 +328,7 @@ function CategoryBudget({ transactions, categories, isPrimary, scaleFactor, mont
       >
         {/* Single row: Merchant | Date | Amount | Reclassify */}
         <div className="flex items-center gap-3 py-3"
-          onClick={() => { if (hasRawSms) setExpanded(!expanded); }}>
+          onClick={() => { if (canExpand) setExpanded(!expanded); }}>
           <span className="flex-1 min-w-0 text-sm truncate" style={{ color: "var(--text-primary)" }}>
             {merchant}
             {isManual && <span className="text-[9px] ml-1.5 opacity-50">manual</span>}
@@ -389,7 +392,7 @@ function CategoryBudget({ transactions, categories, isPrimary, scaleFactor, mont
               </svg>
             </button>
           )}
-          {hasRawSms && (
+          {canExpand && (
             <span className="text-[10px] shrink-0" style={{ color: "var(--accent)", opacity: expanded ? 0.4 : 0.7 }}>
               {expanded ? "▾" : "▸"}
             </span>
@@ -441,11 +444,30 @@ function CategoryBudget({ transactions, categories, isPrimary, scaleFactor, mont
         )}
 
         {/* Expandable: notes + raw SMS */}
-        {(hasNotes || (expanded && hasRawSms)) && (
+        {(hasNotes || rowItems.length > 0 || (expanded && hasRawSms)) && (
           <div className="pb-3 -mt-1">
-            {hasNotes && (
+            {rowItems.length > 0 ? (
+              !expanded && (
+                <div className="text-xs mb-1.5 cursor-pointer" style={{ color: "var(--accent)" }} onClick={() => setExpanded(true)}>
+                  🧾 {rowItems.length} item{rowItems.length !== 1 ? "s" : ""} from the bill · tap to see
+                </div>
+              )
+            ) : hasNotes && (
               <div className="text-xs mb-1.5" style={{ color: "var(--text-tertiary)" }}>
                 📝 {txn.notes}
+              </div>
+            )}
+            {expanded && rowItems.length > 0 && (
+              <div className="mb-2 space-y-1.5 animate-fade-in">
+                {rowItems.map((r) => (
+                  <div key={r.id} className="flex items-center gap-2 text-[11px]" style={{ color: "var(--text-secondary)" }}>
+                    <span className="flex-1 min-w-0 truncate">{r.name}</span>
+                    <span className="shrink-0" style={{ color: "var(--text-tertiary)" }}>
+                      {fmtQty(r.qty, r.unit)}{r.rate != null ? ` @ ₹${r.rate}` : ""}
+                    </span>
+                    <span className="shrink-0 w-16 text-right font-semibold" style={{ color: "var(--text-primary)" }}>{fmtDec(r.amount)}</span>
+                  </div>
+                ))}
               </div>
             )}
             {expanded && hasRawSms && (
