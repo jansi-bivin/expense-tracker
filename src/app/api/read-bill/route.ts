@@ -62,7 +62,7 @@ Reply with JSON only: {"store": string|null, "total": number|null, "items": [{"n
       body: JSON.stringify({
         model: process.env.OPENROUTER_MODEL || DEFAULT_MODEL,
         temperature: 0,
-        max_tokens: 4000,
+        max_tokens: 8000, // long supermarket bills run past 50 items
         messages: [{ role: "user", content: [
           { type: "text", text: prompt },
           { type: "image_url", image_url: { url: image } },

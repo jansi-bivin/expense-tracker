@@ -28,8 +28,11 @@ interface Props {
 
 interface BillReading { store: string | null; total: number | null; items: ReadItem[] }
 
-/** Shrinks a photo to at most 1600px on the long side, as a JPEG data URL. */
-async function photoToDataUrl(file: File): Promise<string> {
+/**
+ * Shrinks a photo to at most 1600px on the long side, as a JPEG data URL,
+ * turned clockwise by `turns` quarter turns (for bills photographed sideways).
+ */
+async function photoToDataUrl(file: File, turns = 0): Promise<string> {
   const url = URL.createObjectURL(file);
   try {
     const img = await new Promise<HTMLImageElement>((resolve, reject) => {
@@ -39,10 +42,16 @@ async function photoToDataUrl(file: File): Promise<string> {
       i.src = url;
     });
     const scale = Math.min(1, 1600 / Math.max(img.naturalWidth, img.naturalHeight));
+    const w = Math.round(img.naturalWidth * scale);
+    const h = Math.round(img.naturalHeight * scale);
+    const sideways = turns % 2 === 1;
     const canvas = document.createElement("canvas");
-    canvas.width = Math.round(img.naturalWidth * scale);
-    canvas.height = Math.round(img.naturalHeight * scale);
-    canvas.getContext("2d")!.drawImage(img, 0, 0, canvas.width, canvas.height);
+    canvas.width = sideways ? h : w;
+    canvas.height = sideways ? w : h;
+    const ctx = canvas.getContext("2d")!;
+    ctx.translate(canvas.width / 2, canvas.height / 2);
+    ctx.rotate((turns * Math.PI) / 2);
+    ctx.drawImage(img, -w / 2, -h / 2, w, h);
     return canvas.toDataURL("image/jpeg", 0.85);
   } finally {
     URL.revokeObjectURL(url);
@@ -71,14 +80,20 @@ export default function SplitSheet({ txn, categories, onSave, onClose, phone, in
     setReading(true);
     setError(null);
     try {
-      const image = await photoToDataUrl(file);
-      const res = await fetch("/api/read-bill", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ image, categories: categories.map((c) => c.name), hint: txn.category, phone }),
-      });
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok) throw new Error(data.error || "Couldn't read the bill");
+      // A sideways photo often can't be read: if the reader gives up (422), turn it and try again.
+      let res: Response | null = null;
+      let data: { error?: string } = {};
+      for (const turns of [0, 1, 3]) {
+        const image = await photoToDataUrl(file, turns);
+        res = await fetch("/api/read-bill", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ image, categories: categories.map((c) => c.name), hint: txn.category, phone }),
+        });
+        data = await res.json().catch(() => ({}));
+        if (res.status !== 422) break;
+      }
+      if (!res || !res.ok) throw new Error(data.error || "Couldn't read the bill");
       const reading = data as BillReading;
       const groups = new Map<string, { amount: number; names: string[]; items: ReadItem[] }>();
       for (const it of reading.items) {
